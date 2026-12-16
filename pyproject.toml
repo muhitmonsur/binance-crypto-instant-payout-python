@@ -55,3 +55,4 @@ Dashboard = "https://dash.payerurl.com"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["binance_and_crypto_payment*"]
