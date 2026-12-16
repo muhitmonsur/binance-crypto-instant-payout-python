@@ -16,3 +16,11 @@ def php_http_build_query(data, parent_key='', result=None):
         result[parent_key] = str(data)
 
     return result
+
+
+def key_is_set(key):
+    """True only for a real, configured API key (not empty, not a sample placeholder)."""
+    if not isinstance(key, str):
+        return False
+    key = key.strip()
+    return key != "" and not key.lower().startswith("your")

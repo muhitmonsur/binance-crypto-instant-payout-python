@@ -143,9 +143,14 @@ response = client.payment(
     items=items,
     data=data
 )
-print(response)
+if not response["status"]:
+    # e.g. {"status": False, "message": "The notify url must be a public website address",
+    #       "http_status": 422, "errors": {...}}
+    raise RuntimeError(response["message"])
 payment_url = response["redirect_to"]
 ```
+
+> `notify_url` must be a public address that PayerURL can reach (not `localhost` or a private IP). Use a tunnel such as ngrok while developing.
 
 ---
 
@@ -440,7 +445,9 @@ async def payment_cancel(order_id: str = ""):
 async def notify_payerurl(request: Request):
     notify = CryptoPaymentNotify(public_key=PUBLIC_KEY, secret_key=SECRET_KEY)
     try:
-        result = notify.process(request)
+        # FastAPI / Starlette: pass the headers and the parsed form data
+        form = await request.form()
+        result = notify.process_data(request.headers, form)
     except CryptoPaymentException as e:
         return JSONResponse({"status": e.code, "message": e.message}, status_code=200)
     except Exception:
@@ -469,13 +476,48 @@ uvicorn main:app --reload
 
 ## 🔔 Handling Webhooks (notify_url)
 
-When a payment completes, PayerURL sends a `POST` request to your `notify_url`. The `CryptoPaymentNotify` class handles all validation automatically — auth check, signature verification, and status detection.
+When a payment completes, PayerURL sends a `POST` request to your `notify_url`. The `CryptoPaymentNotify` class handles all validation automatically, in this order:
+
+1. **Keys configured**: every callback is rejected (`2030`) while the public key or secret key is empty, whitespace, or a `your_...` placeholder.
+2. **Authorization**: `Bearer base64(public_key:signature)` (or the `authStr` form field) must be well formed.
+3. **Public key** must match (constant-time compare).
+4. **HMAC-SHA256 signature** must match (constant-time compare), before any field is trusted.
+5. **Fields and status**: `order_id` and `transaction_id` are required; `200` = success, `20000` = cancelled.
+6. **Order ownership** (optional `order_validator`): the order must exist and have been placed with PayerURL.
 
 ```python
+# Django (request.POST) or Flask (request.form)
 result = notify.process(request)
+
+# FastAPI / Starlette, or any other framework
+result = notify.process_data(request.headers, await request.form())
+
 # result["type"] → "success" or "cancelled"
 # result["data"] → full webhook payload
 ```
+
+### Only act on PayerURL orders
+
+A valid signature proves the callback came from PayerURL. It does not prove the order in your database was paid with PayerURL. Pass an `order_validator` so the SDK rejects callbacks for orders that do not exist or that use another payment method (response code `2051`):
+
+```python
+def is_payerurl_order(data):
+    order = Order.objects.filter(invoice_id=data["order_id"]).first()
+    return order is not None and order.payment_method == "payerurl"
+
+notify = CryptoPaymentNotify(
+    public_key=PUBLIC_KEY,
+    secret_key=SECRET_KEY,
+    order_validator=is_payerurl_order,
+)
+result = notify.process(request)
+```
+
+Then, before marking an order as paid, also check in your own code that:
+
+- the order is still unpaid (never cancel an order that is already paid),
+- `confirm_rcv_amnt` is at least the order total and `confirm_rcv_amnt_curr` is the order currency,
+- `transaction_id` has not been used before.
 
 ### Callback URL Summary
 
@@ -505,9 +547,10 @@ result = notify.process(request)
 | Code | Meaning |
 |---|---|
 | `2040` | Payment processed successfully |
-| `2030` | Auth error (key mismatch or missing) |
+| `2030` | Auth error (keys not configured, key mismatch, missing auth, or signature not matched) |
 | `2031` | Auth format error (invalid base64) |
 | `2050` | Validation error (missing fields or incomplete order) |
+| `2051` | Order not found or not placed with PayerURL (`order_validator` returned `False`) |
 | `20000` | Order cancelled |
 | `5000` | Internal server error |
 
@@ -532,6 +575,9 @@ No bank accounts. No intermediaries. No waiting.
 - ✅ Payments go directly to **your** wallet — PayerURL never holds your funds
 - ✅ No mandatory KYC for basic accounts
 - ✅ HMAC-SHA256 signature verification on all webhook calls via `CryptoPaymentNotify`
+- ✅ Webhooks are rejected while API keys are not configured, so a callback signed with an empty key can never be accepted
+- ✅ Constant-time comparison of the public key and the signature
+- ✅ Optional `order_validator` so callbacks only touch orders placed with PayerURL
 - ✅ MIT licensed — fully open source, audit it yourself
 - ✅ No personal identity verification required to get started
 
@@ -610,6 +656,22 @@ Python 3.8 and above (3.8, 3.9, 3.10, 3.11, 3.12, 3.13).
 | 🌐 Website | [payerurl.com](https://payerurl.com) |
 | 📊 Dashboard | [dash.payerurl.com](https://dash.payerurl.com) |
 | 🔴 Live Demo | [python.payerurl.com](https://python.payerurl.com) |
+
+---
+
+## 📝 Changelog
+
+### 0.1.28 (security release)
+
+- **Security:** `CryptoPaymentNotify` now rejects every callback while the public key or secret key is empty, whitespace, or a placeholder. Before this, an app whose keys were not set (for example a missing environment variable) accepted a callback signed with an empty HMAC key, so anyone could mark an order as paid or cancel any order. Thanks to **Naoki Kawahigashi** for reporting this issue (via WPScan).
+- **Security:** The signature is now checked before any status or field is acted on, and the public key and signature are compared in constant time.
+- **Security:** Malformed `Authorization` values (no `:`, empty signature, invalid base64) are rejected with `2031`/`2030` instead of raising an unhandled error.
+- New optional `order_validator` to only act on orders placed with PayerURL.
+- New `process_data(headers, form)` for FastAPI / Starlette and other frameworks; `process(request)` now also accepts Flask's `request.form`.
+- `CryptoPaymentClient.payment()` raises `ValueError` when the keys are not set, and API requests now have a 30 second timeout.
+- A failed `payment()` now returns the API's real error text in `message`, plus `http_status` and `errors`, instead of a bare "Payment failed".
+
+**Upgrade now:** `pip install -U binance-and-crypto-payment`
 
 ---
 
