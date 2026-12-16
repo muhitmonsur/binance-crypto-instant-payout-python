@@ -143,9 +143,14 @@ response = client.payment(
     items=items,
     data=data
 )
-print(response)
+if not response["status"]:
+    # e.g. {"status": False, "message": "The notify url must be a public website address",
+    #       "http_status": 422, "errors": {...}}
+    raise RuntimeError(response["message"])
 payment_url = response["redirect_to"]
 ```
+
+> `notify_url` must be a public address that PayerURL can reach (not `localhost` or a private IP). Use a tunnel such as ngrok while developing.
 
 ---
 
@@ -664,6 +669,7 @@ Python 3.8 and above (3.8, 3.9, 3.10, 3.11, 3.12, 3.13).
 - New optional `order_validator` to only act on orders placed with PayerURL.
 - New `process_data(headers, form)` for FastAPI / Starlette and other frameworks; `process(request)` now also accepts Flask's `request.form`.
 - `CryptoPaymentClient.payment()` raises `ValueError` when the keys are not set, and API requests now have a 30 second timeout.
+- A failed `payment()` now returns the API's real error text in `message`, plus `http_status` and `errors`, instead of a bare "Payment failed".
 
 **Upgrade now:** `pip install -U binance-and-crypto-payment`
 

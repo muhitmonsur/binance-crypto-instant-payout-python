@@ -66,8 +66,29 @@ class CryptoPaymentRequest:
             result = response.json()
         except Exception:
             result = {}
+        if not isinstance(result, dict):
+            result = {}
 
         if response.status_code == 200 and result.get("redirectTO"):
             return {"status": True, "redirect_to": result["redirectTO"]}
 
-        return {"status": False, "message": result.get("message", "Payment failed")}
+        message = result.get("message")
+        errors = result.get("errors")
+        if not message and isinstance(errors, dict):
+            # Validation errors (HTTP 422): {"errors": {"field": ["text", ...]}}
+            for value in errors.values():
+                if isinstance(value, (list, tuple)) and value:
+                    message = str(value[0])
+                    break
+                if value:
+                    message = str(value)
+                    break
+
+        failure = {
+            "status": False,
+            "message": message or f"Payment failed (HTTP {response.status_code})",
+            "http_status": response.status_code,
+        }
+        if errors:
+            failure["errors"] = errors
+        return failure

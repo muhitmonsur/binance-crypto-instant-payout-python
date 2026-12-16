@@ -133,6 +133,19 @@ class PaymentRequestKeys(unittest.TestCase):
             CryptoPaymentClient("", "").payment("1", 10, data={
                 "redirect_url": "x", "notify_url": "x", "cancel_url": "x"})
 
+    def test_payment_surfaces_api_validation_error(self):
+        from unittest import mock
+        from binance_and_crypto_payment import CryptoPaymentClient
+        resp = mock.Mock(status_code=422)
+        resp.json.return_value = {"errors": {"notify_url": ["The notify url must be a public website address"]}}
+        with mock.patch("binance_and_crypto_payment.request.requests.post", return_value=resp):
+            r = CryptoPaymentClient(PUB, SEC).payment("1", 10, data={
+                "redirect_url": "x", "notify_url": "x", "cancel_url": "x"})
+        self.assertFalse(r["status"])
+        self.assertEqual(r["message"], "The notify url must be a public website address")
+        self.assertEqual(r["http_status"], 422)
+        self.assertIn("notify_url", r["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()
